@@ -11,6 +11,7 @@ try:
     import config
 except ImportError:  # checked in main(), once the LED can show it
     config = None
+import metrics
 import ntp
 import timecode
 import transmitter
@@ -103,9 +104,14 @@ def sync():
     except Exception as e:
         log("NTP sync failed:", e)
         failed = True
+        metrics.state["sync_ok"] = 0
+        metrics.state["syncs_failed"] += 1
         return None
     failed = False
-    log("NTP sync:", fmt(ntp.now_us(anchor) // 1_000_000), "(rtt %.1f ms)" % (anchor[2] / 1000))
+    now_s = ntp.now_us(anchor) // 1_000_000
+    metrics.state.update(sync_ok=1, last_sync=now_s, rtt_s=anchor[2] / 1_000_000)
+    metrics.state["syncs_ok"] += 1
+    log("NTP sync:", fmt(now_s), "(rtt %.1f ms)" % (anchor[2] / 1000))
     return anchor
 
 
@@ -122,10 +128,12 @@ def correct_drift(anchor, position):
     delta = epoch * 1_000_000 - (anchor[1] + time.ticks_diff(ticks, anchor[0]))
     if abs(delta) > MAX_DRIFT_US:
         log("Clock off by %+.1f s; restarting the transmitter" % (delta / 1_000_000))
+        metrics.state["restarts"] += 1
         transmitter.stop()
         start(anchor)
         return
     transmitter.adjust(delta)
+    metrics.state["drift_s"] = delta / 1_000_000
     log("Drift correction: %+.1f ms" % (delta / 1000))
 
 
@@ -137,8 +145,29 @@ def step(anchor):
         start(anchor)
 
 
+uptime_ms = uptime_at = 0
+
+
+def refresh_metrics():
+    # Values that change between loop passes, read when a scrape arrives.
+    wlan = network.WLAN(network.STA_IF)
+    s = metrics.state
+    s["transmitting"] = int(transmitter.running())
+    s["rssi"] = wlan.status("rssi") if wlan.isconnected() else None
+    s["uptime_s"] = (uptime_ms + time.ticks_diff(time.ticks_ms(), uptime_at)) // 1000
+
+
+def reset_cause():
+    names = (("PWRON_RESET", "power"), ("WDT_RESET", "watchdog"), ("HARD_RESET", "hard"), ("SOFT_RESET", "soft"))
+    cause = machine.reset_cause()
+    for attr, label in names:
+        if getattr(machine, attr, None) == cause:
+            return label
+    return str(cause)
+
+
 def main():
-    global failed
+    global failed, uptime_ms, uptime_at
     timer = machine.Timer(period=20, callback=blink)
     # SystemExit in main.py soft-reboots into a loop; return to the REPL instead.
     if not config:
@@ -149,13 +178,24 @@ def main():
         failed = True
         log("Set WIFI_SSID and WIFI_PASSWORD in config.py")
         return
+    server = None
+    port = getattr(config, "METRICS_PORT", 0)
+    if port:
+        metrics.state["reset_cause"] = reset_cause()
+        server = metrics.Server(port, refresh_metrics)
+        log("Serving metrics on port %d at /metrics" % port)
     next_sync = time.ticks_ms()
+    uptime_at = uptime_ms = time.ticks_ms()  # since boot
     while True:
         now = time.ticks_ms()
+        # Summed in steps: ticks_ms() wraps every ~12 days.
+        uptime_ms += time.ticks_diff(now, uptime_at)
+        uptime_at = now
         err = transmitter.take_error()
         if err:
             log("Transmit error:", repr(err))
             failed = True
+            metrics.state["transmit_errors"] += 1
         if not transmitter.running() and time.ticks_diff(next_sync, now) > RETRY_MS:
             log("Transmitter stopped; re-syncing in %d s" % (RETRY_MS // 1000))
             next_sync = time.ticks_add(now, RETRY_MS)
@@ -169,7 +209,10 @@ def main():
                 failed = True
             wait = RESYNC_MS if transmitter.running() and not failed else RETRY_MS
             next_sync = time.ticks_add(time.ticks_ms(), wait)
-        time.sleep_ms(1000)
+        if server:
+            server.wait(1000)  # answers scrapes while it waits
+        else:
+            time.sleep_ms(1000)
 
 
 if __name__ == "__main__":

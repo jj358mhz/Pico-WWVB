@@ -79,7 +79,7 @@ First, install [uv](https://docs.astral.sh/uv/getting-started/installation/) (on
 1. Copy the files over and reset the Pico:
 
    ```
-   uvx mpremote cp main.py transmitter.py timecode.py ntp.py config.py :
+   uvx mpremote cp main.py transmitter.py timecode.py ntp.py metrics.py config.py :
    uvx mpremote reset
    ```
 
@@ -126,9 +126,43 @@ The console (`uvx mpremote repl`) shows the same code as it's sent, one symbol p
 M 10100011M 001000001M 001100001M 010100000M 000000010M 011000000M  21:53 UTC, day 315 of 2026, standard time
 ```
 
+## Metrics (optional)
+
+To watch the transmitter from Prometheus and Grafana without a USB cable, set `METRICS_PORT` in `config.py` (for example `METRICS_PORT = 9100`). The Pico then answers `GET /metrics` on its Wi-Fi address in the Prometheus text format:
+
+```
+curl http://<pico-ip>:9100/metrics
+```
+
+| Metric | Meaning |
+| --- | --- |
+| `wwvb_transmitting` | 1 while the time code is being sent |
+| `wwvb_sync_ok` | 1 if the last NTP sync worked |
+| `wwvb_last_sync_timestamp_seconds` | When the last good sync happened (UTC) |
+| `wwvb_ntp_rtt_seconds` | Round trip of the last good sync; the time the Pico sets is off by at most half of it |
+| `wwvb_drift_correction_seconds` | The last hourly correction; positive means the Pico's clock ran fast |
+| `wwvb_wifi_rssi_dbm` | Wi-Fi signal strength |
+| `wwvb_uptime_seconds` | Time since the Pico started |
+| `wwvb_ntp_syncs_total{result="ok"\|"failed"}` | NTP sync attempts |
+| `wwvb_transmit_errors_total` | Times the transmitter stopped on an error |
+| `wwvb_restarts_total` | Clock jumps that restarted the transmitter |
+| `wwvb_reset_cause{cause="..."}` | Why the Pico last started (`power`, `watchdog`, ...) |
+
+A Prometheus scrape job for it:
+
+```yaml
+- job_name: wwvb
+  static_configs:
+    - targets: ["<pico-ip>:9100"]
+```
+
+Give the Pico a fixed address (a DHCP reservation) so the target doesn't move. Prometheus's own `up{job="wwvb"}` shows whether the Pico is reachable at all.
+
+The endpoint is read-only and has no login: it reports status and can't change anything. Still, only turn it on in a network you trust, and if your firewall allows it, let only the Prometheus server reach that port. Requests are answered in the main loop's one-second pause; the 60 kHz signal comes from the PIO on the other core, so a scrape can't disturb the time code. With `METRICS_PORT` unset, nothing listens.
+
 ## Testing
 
-`uv run test_wwvb.py` checks the generated time code against Python's `datetime` for three years of minutes, including the DST changeovers and the 2028 leap year.
+`uv run test_wwvb.py` checks the generated time code against Python's `datetime` for three years of minutes, including the DST changeovers and the 2028 leap year. `uv run test_metrics.py` checks the metrics output format and serves a test scrape on localhost.
 
 `device_test.py` tries the drift correction and crash recovery on a real Pico, by overriding settings in memory instead of editing the code. Copy the normal files over as in Setup, set `MODE` at the top of the script (`drift`, `restart`, `crash`, or `nosync`), then run it from your computer with `uvx mpremote run device_test.py`. Its comments say what to look for in each mode. `uvx mpremote reset` goes back to normal operation.
 
