@@ -153,6 +153,8 @@ def refresh_metrics():
     wlan = network.WLAN(network.STA_IF)
     s = metrics.state
     s["transmitting"] = int(transmitter.running())
+    pos = transmitter.position()
+    s["frame"] = (pos[0], pos[2]) if pos else None
     s["rssi"] = wlan.status("rssi") if wlan.isconnected() else None
     s["uptime_s"] = (uptime_ms + time.ticks_diff(time.ticks_ms(), uptime_at)) // 1000
 

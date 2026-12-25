@@ -43,6 +43,17 @@ assert got == {
 }, got
 assert "1798149600\n" in metrics.render(s)  # not 1.7981496e+09
 
+# The minute being sent: 60 symbols that spell the time, decoded back.
+import timecode
+epoch = 1798149180  # 2026-12-24 21:53:00 UTC
+f = parse(metrics.render(dict(s, frame=(epoch, timecode.frame(epoch)))))
+syms = "".join("01M"[int(f['wwvb_frame_symbol{second="%02d"}' % i])] for i in range(60))
+assert syms.startswith("M10100011M"), syms  # minute 53 = 40 + 10 + 2 + 1
+assert [i for i, c in enumerate(syms) if c == "M"] == list(timecode.MARKERS)
+assert f["wwvb_frame_start_timestamp_seconds"] == epoch
+assert f["wwvb_frame_decoded_timestamp_seconds"] == epoch
+assert not any(k.startswith("wwvb_frame") for k in parse(metrics.render(s)))  # not transmitting
+
 
 def request(server, path):
     c = socket.create_connection(("127.0.0.1", server.sock.getsockname()[1]), timeout=5)

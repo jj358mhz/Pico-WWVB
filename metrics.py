@@ -6,6 +6,8 @@ Off unless config.py sets METRICS_PORT. main.py fills in `state`.
 import socket
 import time
 
+import timecode
+
 try:
     import select
 except ImportError:
@@ -24,6 +26,7 @@ state = {
     "transmit_errors": 0,
     "restarts": 0,        # clock jumps that restarted the transmitter
     "reset_cause": "unknown",
+    "frame": None,        # (epoch_s, frame) of the minute being sent
 }
 
 # (name, type, help, state key); samples whose value is None are left out.
@@ -54,8 +57,26 @@ def render(s=None):
     out.append("# HELP wwvb_ntp_syncs_total NTP sync attempts.\n# TYPE wwvb_ntp_syncs_total counter\n")
     out.append('wwvb_ntp_syncs_total{result="ok"} %d\nwwvb_ntp_syncs_total{result="failed"} %d\n'
                % (s["syncs_ok"], s["syncs_failed"]))
+    if s["frame"]:
+        out.append(_frame(*s["frame"]))
     out.append('# HELP wwvb_reset_cause Why the Pico last started.\n# TYPE wwvb_reset_cause gauge\n'
                'wwvb_reset_cause{cause="%s"} 1\n' % s["reset_cause"])
+    return "".join(out)
+
+
+def _frame(epoch, frame):
+    # The minute being sent: one series per second (fixed at 60), and the
+    # time read back from those bits, so a dashboard can check the encoder.
+    mn, hr, day, year, _ = timecode.decode(frame)
+    decoded = (timecode.days_from_civil(year, 1, 1) + day - 1) * 86400 + hr * 3600 + mn * 60
+    out = ["# HELP wwvb_frame_start_timestamp_seconds UTC start of the minute being sent.\n",
+           "# TYPE wwvb_frame_start_timestamp_seconds gauge\nwwvb_frame_start_timestamp_seconds %d\n" % epoch,
+           "# HELP wwvb_frame_decoded_timestamp_seconds That minute, decoded from the bits being sent.\n",
+           "# TYPE wwvb_frame_decoded_timestamp_seconds gauge\nwwvb_frame_decoded_timestamp_seconds %d\n" % decoded,
+           "# HELP wwvb_frame_symbol Symbol sent at each second of the minute: 0, 1, or 2 for a marker.\n",
+           "# TYPE wwvb_frame_symbol gauge\n"]
+    for sec, ms in enumerate(frame):
+        out.append('wwvb_frame_symbol{second="%02d"} %d\n' % (sec, {200: 0, 500: 1, 800: 2}[ms]))
     return "".join(out)
 
 
