@@ -3,6 +3,8 @@
 
 import re
 import socket
+import threading
+import time
 
 import metrics
 
@@ -37,7 +39,7 @@ assert got == {
     "wwvb_transmitting": 1, "wwvb_sync_ok": 1, "wwvb_last_sync_timestamp_seconds": 1798149600,
     "wwvb_ntp_rtt_seconds": 0.0041, "wwvb_drift_correction_seconds": -0.0314,
     "wwvb_wifi_rssi_dbm": -52, "wwvb_uptime_seconds": 570000,
-    "wwvb_transmit_errors_total": 0, "wwvb_restarts_total": 1,
+    "wwvb_transmit_errors_total": 0, "wwvb_restarts_total": 1, "wwvb_scrape_errors_total": 0,
     'wwvb_ntp_syncs_total{result="ok"}': 150, 'wwvb_ntp_syncs_total{result="failed"}': 2,
     'wwvb_reset_cause{cause="power"}': 1,
 }, got
@@ -80,6 +82,40 @@ assert parse(body) == parse(metrics.render()) and refreshed == [1]
 status, _ = request(server, b"/")
 assert status == b"HTTP/1.0 404 Not Found", status
 assert refreshed == [1]
+
+# An error while building the reply is counted, not raised into main()'s loop.
+def broken():
+    raise MemoryError
+server.refresh = broken
+c = socket.create_connection(("127.0.0.1", server.sock.getsockname()[1]), timeout=5)
+c.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+server.wait(1000)  # must not raise
+c.close()
+assert metrics.state["scrape_errors"] == 1
+server.refresh = lambda: refreshed.append(1)
+status, _ = request(server, b"/metrics")  # still serving
+assert status == b"HTTP/1.0 200 OK", status
+
+# A client that trickles its request is cut off after REQUEST_S in total, not per recv().
+def trickle(port, stop):
+    c = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        while not stop.is_set():
+            c.sendall(b"G")
+            time.sleep(0.5)
+    except OSError:
+        pass
+    c.close()
+stop = threading.Event()
+t = threading.Thread(target=trickle, args=(server.sock.getsockname()[1], stop))
+t.start()
+start = time.monotonic()
+server.wait(1000)
+took = time.monotonic() - start
+stop.set()
+t.join()
+assert took < metrics.REQUEST_S + 0.5, took
+assert metrics.state["scrape_errors"] == 1  # a timeout is a network error, not counted
 server.close()
 
 print("OK: metrics render and serve")
