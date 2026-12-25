@@ -147,6 +147,9 @@ curl http://<pico-ip>:9100/metrics
 | `wwvb_transmit_errors_total` | Times the transmitter stopped on an error |
 | `wwvb_restarts_total` | Clock jumps that restarted the transmitter |
 | `wwvb_reset_cause{cause="..."}` | Why the Pico last started (`power`, `watchdog`, ...) |
+| `wwvb_frame_symbol{second="00"…"59"}` | The minute being sent, one series per second: 0, 1, or 2 for a marker (the same code the LED blinks) |
+| `wwvb_frame_start_timestamp_seconds` | UTC start of the minute being sent |
+| `wwvb_frame_decoded_timestamp_seconds` | That minute as decoded from the bits being sent; it should equal the line above |
 
 A Prometheus scrape job for it:
 
