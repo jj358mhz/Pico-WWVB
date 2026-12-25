@@ -146,10 +146,11 @@ curl http://<pico-ip>:9100/metrics
 | `wwvb_ntp_syncs_total{result="ok"\|"failed"}` | NTP sync attempts |
 | `wwvb_transmit_errors_total` | Times the transmitter stopped on an error |
 | `wwvb_restarts_total` | Clock jumps that restarted the transmitter |
-| `wwvb_reset_cause{cause="..."}` | Why the Pico last started (`power`, `watchdog`, ...) |
+| `wwvb_scrape_errors_total` | Scrapes that failed with something other than a network error (such as running out of memory); the transmitter and re-syncs carry on |
+| `wwvb_reset_cause{cause="..."}` | Why the Pico last started (`power`, `watchdog`, ...). A Pico 2 reports power-on and most resets, including `mpremote reset`, as `watchdog`, so treat it as a hint |
 | `wwvb_frame_symbol{second="00"…"59"}` | The minute being sent, one series per second: 0, 1, or 2 for a marker (the same code the LED blinks) |
 | `wwvb_frame_start_timestamp_seconds` | UTC start of the minute being sent |
-| `wwvb_frame_decoded_timestamp_seconds` | That minute as decoded from the bits being sent; it should equal the line above |
+| `wwvb_frame_decoded_timestamp_seconds` | That minute as decoded from the bits being sent; it should equal the line above. This checks that the bits on air are the minute the Pico meant to send. It uses the encoder's own tables, so it can't catch a mistake in them: `test_wwvb.py` covers that by checking against `datetime` |
 
 A Prometheus scrape job for it:
 
@@ -161,7 +162,7 @@ A Prometheus scrape job for it:
 
 Give the Pico a fixed address (a DHCP reservation) so the target doesn't move. Prometheus's own `up{job="wwvb"}` shows whether the Pico is reachable at all.
 
-The endpoint is read-only and has no login: it reports status and can't change anything. Still, only turn it on in a network you trust, and if your firewall allows it, let only the Prometheus server reach that port. Requests are answered in the main loop's one-second pause; the 60 kHz signal comes from the PIO on the other core, so a scrape can't disturb the time code. With `METRICS_PORT` unset, nothing listens.
+The endpoint is read-only and has no login: it reports status and can't change anything. Still, only turn it on in a network you trust, and if your firewall allows it, let only the Prometheus server reach that port. Requests are answered in the main loop's one-second pause; the 60 kHz signal comes from the PIO on the other core, so a scrape can't disturb the time code. Each request gets at most 2 seconds in total, so a slow client can't hold up the hourly re-syncs, and an error while answering one is counted in `wwvb_scrape_errors_total` instead of stopping the loop. With `METRICS_PORT` unset, nothing listens.
 
 ## Testing
 

@@ -13,6 +13,15 @@ try:
 except ImportError:
     import uselect as select
 
+try:  # MicroPython: wraps around, so compare with ticks_diff
+    _ms, _add, _diff = time.ticks_ms, time.ticks_add, time.ticks_diff
+except AttributeError:  # CPython, for the tests
+    _ms = lambda: int(time.monotonic() * 1000)
+    _add = lambda a, b: a + b
+    _diff = lambda a, b: a - b
+
+REQUEST_S = 2  # most time one request may hold up the main loop
+
 state = {
     "transmitting": 0,
     "sync_ok": 0,         # 1 if the last NTP sync worked
@@ -25,6 +34,7 @@ state = {
     "syncs_failed": 0,
     "transmit_errors": 0,
     "restarts": 0,        # clock jumps that restarted the transmitter
+    "scrape_errors": 0,   # requests that failed with something other than a network error
     "reset_cause": "unknown",
     "frame": None,        # (epoch_s, frame) of the minute being sent
 }
@@ -40,6 +50,7 @@ _METRICS = (
     ("wwvb_uptime_seconds", "gauge", "Time since the Pico started.", "uptime_s"),
     ("wwvb_transmit_errors_total", "counter", "Times the transmitter stopped on an error.", "transmit_errors"),
     ("wwvb_restarts_total", "counter", "Clock jumps that restarted the transmitter.", "restarts"),
+    ("wwvb_scrape_errors_total", "counter", "Scrapes that failed with an error other than a network one.", "scrape_errors"),
 )
 
 
@@ -59,7 +70,7 @@ def render(s=None):
                % (s["syncs_ok"], s["syncs_failed"]))
     if s["frame"]:
         out.append(_frame(*s["frame"]))
-    out.append('# HELP wwvb_reset_cause Why the Pico last started.\n# TYPE wwvb_reset_cause gauge\n'
+    out.append('# HELP wwvb_reset_cause Why the Pico last started. A Pico 2 reports power-on and most resets as watchdog.\n# TYPE wwvb_reset_cause gauge\n'
                'wwvb_reset_cause{cause="%s"} 1\n' % s["reset_cause"])
     return "".join(out)
 
@@ -123,16 +134,27 @@ class Server:
                 self._handle()
             except OSError:
                 pass  # a client that hung up or timed out
+            except Exception as e:  # e.g. MemoryError: never let a scrape stop main()'s loop
+                state["scrape_errors"] += 1
+                print("metrics: request failed:", repr(e))
         else:
             self.close()  # listening socket error; reopen next time
 
     def _handle(self):
         conn = self.sock.accept()[0]
+        deadline = _add(_ms(), REQUEST_S * 1000)
+
+        def left():  # seconds until the deadline; a slow client can't hold up the loop past it
+            ms = _diff(deadline, _ms())
+            if ms <= 0:
+                raise OSError("request took too long")
+            return ms / 1000
+
         try:
-            conn.settimeout(2)
             req = b""
             # Read the whole request: closing with unread data can reset the reply.
             while b"\r\n\r\n" not in req and len(req) < 2048:
+                conn.settimeout(left())
                 chunk = conn.recv(512)
                 if not chunk:
                     break
@@ -144,6 +166,7 @@ class Server:
                 status, body = "200 OK", render().encode()
             else:
                 status, body = "404 Not Found", b"Try /metrics\n"
+            conn.settimeout(left())
             conn.sendall(("HTTP/1.0 %s\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
                           "Content-Length: %d\r\nConnection: close\r\n\r\n" % (status, len(body))).encode() + body)
         finally:
